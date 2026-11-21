@@ -1,0 +1,12 @@
+# A guest that asks for more than the VM has, one way at a time: its first
+# argument says which. The kernel must say no, or stop the guest, and still
+# report how it ended.
+[package]
+name = "stress"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

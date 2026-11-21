@@ -1,0 +1,11 @@
+# Wraps a WASI preview 1 module into a preview 2 component, for programs that
+# are only built the old way (see guest/python).
+[package]
+name = "componentize"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The version the wasmtime fork is built with.
+wit-component = "0.261.0"

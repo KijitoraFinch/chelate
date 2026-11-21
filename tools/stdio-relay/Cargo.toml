@@ -1,0 +1,12 @@
+# Host side of a guest's standard streams on Firecracker. Runs on Linux, next
+# to the VMM.
+[package]
+name = "stdio-relay"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true
+panic = "abort"

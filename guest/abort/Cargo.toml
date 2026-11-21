@@ -1,0 +1,11 @@
+# A guest that aborts, to check that the kernel turns the invalid-instruction
+# fault behind wasm's `unreachable` into a wasm trap.
+[package]
+name = "abort"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

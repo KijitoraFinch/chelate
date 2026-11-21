@@ -1,0 +1,12 @@
+# A guest program: ordinary Rust compiled to WebAssembly. It only computes,
+# and times itself: for comparing how fast compiled code runs here and
+# elsewhere.
+[package]
+name = "crunch"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = 3
+strip = true

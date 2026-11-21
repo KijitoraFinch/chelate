@@ -1,0 +1,14 @@
+# A guest program: ordinary Rust compiled to a WebAssembly component (WASI
+# preview 2), using an HTTP client off the shelf (ureq, without TLS).
+[package]
+name = "fetch"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ureq = { version = "3", default-features = false }
+
+[profile.release]
+opt-level = "s"
+strip = true

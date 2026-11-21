@@ -1,0 +1,12 @@
+# A guest program: ordinary Rust compiled to a WebAssembly component (WASI
+# preview 2). The kernel loads the resulting .wasm unmodified and
+# JIT-compiles it.
+[package]
+name = "connect"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

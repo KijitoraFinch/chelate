@@ -1,0 +1,11 @@
+# A guest that asks about its surroundings: arguments, environment, standard
+# input, what kind of thing standard output is, and the clocks.
+[package]
+name = "probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

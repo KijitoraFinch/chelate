@@ -1,0 +1,10 @@
+# A guest that makes many WASI calls, to see how many of them cost a VM exit.
+[package]
+name = "chatty"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

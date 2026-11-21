@@ -1,0 +1,12 @@
+# Sends HTTP requests to a guest that serves them, and reports how it went.
+# Runs wherever the guest's network is reachable from: on this machine with
+# QEMU, inside the Linux that hosts Firecracker with Firecracker.
+[package]
+name = "loadgen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

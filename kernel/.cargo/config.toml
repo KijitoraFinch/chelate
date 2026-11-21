@@ -1,0 +1,22 @@
+[build]
+target = "aarch64-unknown-none"
+
+[target.aarch64-unknown-none]
+rustflags = [
+    # The image is loaded wherever the VMM chooses (QEMU and Firecracker use
+    # different RAM bases), so it is linked position-independent and relocates
+    # itself at boot.
+    "-C", "relocation-model=pic",
+    "-C", "link-arg=--pie",
+    "-C", "link-arg=-znotext",
+    # wasmtime walks frame pointers to unwind out of traps.
+    "-C", "force-frame-pointers=yes",
+]
+
+[target.x86_64-unknown-none]
+rustflags = [
+    # Every x86-64 VMM loads the image at the address it was linked for.
+    "-C", "relocation-model=static",
+    "-C", "code-model=small",
+    "-C", "force-frame-pointers=yes",
+]

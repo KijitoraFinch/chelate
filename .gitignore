@@ -1,0 +1,6 @@
+# Build output, of the kernel, the tools and every guest.
+target/
+# What `just dist` makes.
+/dist/
+# What tools/run-firecracker.sh downloads.
+/.cache/

@@ -1,0 +1,7 @@
+# Statically linked, so the binary runs on any Linux. Rust ships everything a
+# musl target needs to link, including the linker.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"

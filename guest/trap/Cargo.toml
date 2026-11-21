@@ -1,0 +1,11 @@
+# A guest that misbehaves on purpose, to check that the kernel turns
+# hardware faults in compiled WebAssembly into wasm traps.
+[package]
+name = "trap"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

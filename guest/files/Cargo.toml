@@ -1,0 +1,11 @@
+# A guest that works with files: reads what the host supplied (root/ here,
+# see tools/test.sh) and creates, changes, moves and removes its own.
+[package]
+name = "files"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

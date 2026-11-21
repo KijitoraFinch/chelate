@@ -1,0 +1,11 @@
+# A guest that divides by zero, to check that the kernel turns the CPU's
+# division fault (where the architecture has one) into a wasm trap.
+[package]
+name = "divide"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true

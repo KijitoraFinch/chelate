@@ -1,0 +1,19 @@
+# Smoke test for the wasmtime fork: runs wasmtime built WITHOUT its `std`
+# feature (the configuration the bare-metal guest will use), JIT-compiling
+# with Cranelift, on a hosted OS. This program plays the role of the kernel by
+# supplying wasmtime's platform functions.
+[package]
+name = "chelate-smoke"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wasmtime = { path = "../wasmtime/crates/wasmtime", default-features = false, features = [
+    "runtime",
+    "cranelift",
+    "custom-virtual-memory",
+    "custom-native-signals",
+] }
+libc = "0.2"
+wat = "1"
