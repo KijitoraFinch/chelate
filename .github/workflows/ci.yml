@@ -1,0 +1,55 @@
+# What `just lint`, `just check-fork` and `just test` do, on every push.
+#
+# The tests boot x86-64 only, and with QEMU emulating the CPU: that is the
+# one combination a hosted runner and a developer's machine have in common.
+# aarch64 and Firecracker are tested by hand (`just test-all`).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      # The version and the targets rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - run: tools/lint.sh
+
+  check-fork:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: rustup toolchain install
+      - run: tools/check-fork.sh
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        transport: [mmio, pci]
+        wasi: [p1, p2]
+    env:
+      ARCH: x86_64
+      QEMU_ACCEL: tcg
+      TRANSPORT: ${{ matrix.transport }}
+      WASI: ${{ matrix.wasi }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86
+      - run: tools/test.sh
