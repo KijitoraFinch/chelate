@@ -1,0 +1,17 @@
+# The Rust everything here is built with, the wasmtime fork included, and
+# what of it the build needs. rustup installs it on first use, or when asked
+# (`just setup`).
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "llvm-tools", "rustfmt"]
+targets = [
+    # The kernel.
+    "aarch64-unknown-none",
+    "x86_64-unknown-none",
+    # The guests.
+    "wasm32-wasip1",
+    "wasm32-wasip2",
+    # The launcher as `just dist` builds it.
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+]

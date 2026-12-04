@@ -38,11 +38,10 @@ export WASI := wasi
 default:
     @{{ just_executable() }} --list --unsorted
 
-# Install the Rust targets and tools the build needs (QEMU is separate).
+# Install the Rust that rust-toolchain.toml names, with the targets and tools
+# the build needs (QEMU is separate).
 setup:
-    rustup target add aarch64-unknown-none x86_64-unknown-none wasm32-wasip1 wasm32-wasip2 \
-        aarch64-unknown-linux-musl x86_64-unknown-linux-musl
-    rustup component add llvm-tools
+    rustup toolchain install
 
 # Build the kernel.
 build:
