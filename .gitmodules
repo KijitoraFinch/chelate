@@ -1,3 +1,4 @@
 [submodule "wasmtime"]
 	path = wasmtime
-	url = https://github.com/bytecodealliance/wasmtime.git
+	url = https://github.com/KijitoraFinch/wasmtime.git
+	branch = chelate/no-std-compile
