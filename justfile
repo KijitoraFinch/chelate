@@ -6,6 +6,8 @@
 #   just arch=x86_64 run trap     boot guest/trap on x86-64
 #   just vmm=firecracker run      boot guest/hello in Firecracker
 #   just wasi=p2 run              boot guest/hello built as a component
+#   just arch=x86_64 transport=pci run
+#                                 boot it with its devices on a PCI bus
 #   just test-all                 every combination that works
 
 # aarch64 or x86_64.
@@ -19,12 +21,16 @@ vmm := env("VMM", "qemu")
 # components.
 wasi := env("WASI", "p1")
 
+# mmio or pci: how the VM's virtio devices are reached. pci is for x86-64.
+transport := env("TRANSPORT", "mmio")
+
 # QEMU accelerator (hvf, kvm, tcg). Empty picks hardware virtualization when
 # this machine can run `arch` natively, and emulation otherwise.
 accel := env("QEMU_ACCEL", "")
 
 export ARCH := arch
 export QEMU_ACCEL := accel
+export TRANSPORT := transport
 export VMM := vmm
 export WASI := wasi
 
@@ -76,6 +82,8 @@ test-all:
     {{ just_executable() }} vmm=qemu arch=aarch64 wasi=p2 test
     {{ just_executable() }} vmm=qemu arch=x86_64 wasi=p1 test
     {{ just_executable() }} vmm=qemu arch=x86_64 wasi=p2 test
+    {{ just_executable() }} vmm=qemu arch=x86_64 transport=pci wasi=p1 test
+    {{ just_executable() }} vmm=qemu arch=x86_64 transport=pci wasi=p2 test
     {{ just_executable() }} vmm=firecracker arch=aarch64 wasi=p1 test
     {{ just_executable() }} vmm=firecracker arch=aarch64 wasi=p2 test
 
@@ -83,7 +91,7 @@ test-all:
 lint:
     tools/lint.sh
 
-# Build the kernel for both architectures and the host-side relay into dist/.
+# Build the kernel and the launcher for both architectures into dist/.
 dist:
     tools/dist.sh
 

@@ -24,6 +24,6 @@ pub use this::{
 /// The interrupt lines that were raised while `interrupts::wait` slept.
 pub type Fired = arrayvec::ArrayVec<u32, 8>;
 
-/// I/O ports exist only on x86.
+/// I/O ports exist only on x86, and so far PCI is only looked for there.
 #[cfg(target_arch = "x86_64")]
-pub use this::port;
+pub use this::{pci, port};

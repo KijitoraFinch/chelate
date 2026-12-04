@@ -104,6 +104,9 @@ pub struct Platform {
     /// The kernel command line; empty if there was none.
     pub command_line: &'static str,
     pub virtio_mmio: ArrayVec<VirtioMmio, 64>,
+    /// Whether there is a PCI bus to look for virtio devices on.
+    #[cfg(target_arch = "x86_64")]
+    pub pci: bool,
     /// How much RAM the machine has that this kernel cannot use, in bytes.
     pub unusable_ram: usize,
 }

@@ -127,6 +127,14 @@ pub fn init() {
 pub fn selftest() {
     // SAFETY: the handler recognizes the breakpoint and returns past it.
     unsafe { asm!("int3", options(nomem)) };
+    // One VM exit that the hypervisor deals with by itself, for the sake of
+    // CPUs that are emulated down to their virtualization (QEMU's AMD): on
+    // the exit that follows the breakpoint they report it as still being
+    // delivered, and a hypervisor that finds that on a device access gives
+    // the VM up. Seven boots in eight ended that way where the next exit
+    // was the first look at a device.
+    #[allow(unused_unsafe, reason = "`__cpuid` is safe from Rust 1.94")]
+    let _ = unsafe { core::arch::x86_64::__cpuid(0) };
     assert!(
         SELFTEST_HIT.swap(false, Ordering::Relaxed),
         "the exception handler did not run"

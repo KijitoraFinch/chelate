@@ -24,8 +24,14 @@ port=${PORT:-18080}
 # four streams, one for each write, and one for the exit status and closing
 # the streams together. Either way a write costs nothing if the device is
 # still busy with the one before, so the counts can come out lower.
+#
+# A device's first request can go without a notification where QEMU has the
+# device on a PCI bus: QEMU then looks at each queue once by itself as the
+# device comes up, and when that look comes late it finds the request there.
+once=1
+[ "$vmm:${TRANSPORT:-mmio}" != qemu:pci ] || once="[01]"
 case "$vmm" in
-    qemu) hello_notifications="1 block, [34] console, 0 vsock, 0 entropy" ;;
+    qemu) hello_notifications="$once block, [34] console, 0 vsock, 0 entropy" ;;
     firecracker) hello_notifications="1 block, 0 console, [456] vsock, 0 entropy" ;;
 esac
 
@@ -112,8 +118,8 @@ expect "$log" \
     "standard input ended after 0 bytes" \
     "the monotonic clock moved forward: true" \
     "the wall clock is past 2026: true" \
-    "random numbers are available: true" \
-    "1 entropy"
+    "random numbers are available: true"
+expect_pattern "$log" "vsock, $once entropy"
 expect_status 0
 # Standard output is no terminal, whichever way the guest asks: preview 1
 # has it look at what kind of file it is, preview 2 asks outright.
@@ -390,5 +396,64 @@ refuse "$log" "chelate"
 refuse "$log" "virtio"
 refuse "$log" "bye"
 expect_status 0
+
+# The launcher as whoever deploys would call it: everything above reached it
+# through a script that fills in its options. Where the VMM is Firecracker
+# the launcher runs inside the Linux that hosts it, out of reach from here.
+if [ "$vmm" = qemu ]; then
+    arch=${ARCH:-aarch64}
+    kernel=$root/kernel/target/$arch-unknown-none/release/chelate-kernel
+    [ "$arch" != aarch64 ] || kernel=$kernel.bin
+    set -- --kernel "$kernel"
+    [ -z "${QEMU_ACCEL:-}" ] || set -- "$@" --accel "$QEMU_ACCEL"
+    [ "${TRANSPORT:-mmio}" != pci ] || set -- "$@" --pci
+    # launch <options and program...>: as `run`, for the launcher itself.
+    launch() {
+        status=0
+        log=$("$root/tools/timeout.pl" 60 "$root/launcher/target/release/chelate" run "$@" \
+            2>&1 < /dev/null) || status=$?
+    }
+
+    echo "== launcher: arguments and environment arrive as they were given"
+    probe=$("$root/tools/build-guest.sh" probe)
+    launch "$@" --env "GREETING=hello world" --env EMPTY= "$probe" one "two words" ""
+    expect "$log" \
+        'arguments: ["guest", "one", "two words", ""]' \
+        'environment: ["GREETING=hello world", "EMPTY="]'
+    refuse "$log" "chelate"
+    expect_status 0
+    launch "$@" "$probe" 'say "hi"'
+    expect "$log" "cannot be passed to the program"
+    expect_status 125
+    launch "$@" "$scratch/nothing.wasm"
+    expect "$log" "chelate: cannot read"
+    expect_status 125
+
+    echo "== launcher: told to stop, it takes the VM with it"
+    # A guest that reads input that never ends.
+    mkfifo "$scratch/endless"
+    sleep 600 > "$scratch/endless" &
+    writer=$!
+    sum=$("$root/tools/build-guest.sh" sum)
+    "$root/launcher/target/release/chelate" run "$@" "$sum" < "$scratch/endless" &
+    launcher=$!
+    vm=
+    for _ in $(seq 100); do
+        vm=$(pgrep -P "$launcher" || true)
+        [ -z "$vm" ] || break
+        sleep 0.1
+    done
+    kill -TERM "$launcher"
+    status=0
+    wait "$launcher" || status=$?
+    kill "$writer" 2> /dev/null || true
+    wait "$writer" 2> /dev/null || true
+    log="the VMM was process '$vm'"
+    expect_status 143
+    if [ -z "$vm" ] || kill -0 "$vm" 2> /dev/null; then
+        echo "FAIL: the VMM ($vm) was not started, or is still running"
+        exit 1
+    fi
+fi
 
 echo "all checks passed"

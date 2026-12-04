@@ -15,8 +15,9 @@ use alloc::vec::Vec;
 pub struct Output {
     // First, so that it is dropped first (see `Transport`'s `drop`).
     transport: Transport,
-    /// The device insists on the queue being there.
-    _receive: Queue,
+    /// Where the device has only the one port, it insists on the queue of
+    /// the other direction being there.
+    _receive: Option<Queue>,
     transmit: Outbox,
 }
 
@@ -24,9 +25,19 @@ impl Driver for Output {
     const NAME: &'static str = "virtio-console";
 
     fn start(mut transport: Transport) -> Result<Self, Error> {
-        let features = transport.negotiate(0)?;
-        let receive = Queue::new(&mut transport, features, 0, 4)?;
-        let transmit = Queue::new(&mut transport, features, 1, 16)?;
+        let features = transport.negotiate(FEATURE_PORTS)?;
+        // The queues come in pairs, for receiving and for sending: the first
+        // port's, the control pair, then the other ports'.
+        let (receive, transmit) = if features & FEATURE_PORTS != 0 {
+            // Nothing is said on the control queues, and nothing listened
+            // for: a device takes what is sent on a port without (QEMU's
+            // does), and each thing said would be a VM exit.
+            let transmit = Queue::new(&mut transport, features, 2 * (PORT as u16 + 1) + 1, 16)?;
+            (None, transmit)
+        } else {
+            let receive = Queue::new(&mut transport, features, 0, 4)?;
+            (Some(receive), Queue::new(&mut transport, features, 1, 16)?)
+        };
         transport.start();
         Ok(Self {
             transport,
@@ -85,11 +96,13 @@ mod control {
     pub const PORT_OPEN: u16 = 6;
 }
 
-/// The port that is read from where there are several: the second.
+/// The port that is used where there are several: the second.
 ///
-/// The first is the one a terminal would be on, and of that one a device
-/// does not say when the host closes it (QEMU does not, at least, and puts
-/// nothing but terminals there). Reading the first port, input never ends.
+/// The first is the one a terminal would be on, and a device treats that one
+/// as a terminal's (QEMU does, at least, and puts nothing but terminals
+/// there): it does not say when the host closes it, so that input read from
+/// it never ends, and it throws away output that the host is not quick
+/// enough to take, where on any other port it has the writer wait.
 const PORT: u32 = 1;
 
 const RECEIVE_BUFFERS: usize = 16;

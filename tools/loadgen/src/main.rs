@@ -63,8 +63,18 @@ fn main() {
         }
     }
 
+    // The first answer is waited for as long as the server may take to
+    // start. A server that is busy starting (compiling, say) can have the
+    // request waiting at its door: giving up on that one and asking again
+    // would have it answer both once it is up.
     let started = Instant::now();
-    while let Err(error) = request(&mut connect(&address, protocol, 0), protocol, 0, false) {
+    while let Err(error) = {
+        let mut stream = connect(&address, protocol, 0);
+        if let Some(stream) = &stream.get_ref().0 {
+            let _ = stream.set_read_timeout(STARTUP.checked_sub(started.elapsed()));
+        }
+        request(&mut stream, protocol, 0, false)
+    } {
         if started.elapsed() > STARTUP {
             eprintln!("loadgen: the server at {address} never answered: {error}");
             exit(1);

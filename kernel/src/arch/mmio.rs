@@ -70,3 +70,42 @@ pub unsafe fn write64(address: usize, value: u64) {
         (address as *mut u64).write_volatile(value)
     }
 }
+
+/// Registers of other widths, which only PCI devices have.
+///
+/// # Safety
+///
+/// `address` must be a device register of the width read, safe to read.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub unsafe fn read8(address: usize) -> u8 {
+    unsafe { (address as *const u8).read_volatile() }
+}
+
+/// # Safety
+///
+/// As for [`read8`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub unsafe fn read16(address: usize) -> u16 {
+    unsafe { (address as *const u16).read_volatile() }
+}
+
+/// # Safety
+///
+/// `address` must be a device register of the width written, and writing
+/// `value` to it must not have effects the caller does not intend.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub unsafe fn write8(address: usize, value: u8) {
+    unsafe { (address as *mut u8).write_volatile(value) }
+}
+
+/// # Safety
+///
+/// As for [`write8`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub unsafe fn write16(address: usize, value: u16) {
+    unsafe { (address as *mut u16).write_volatile(value) }
+}

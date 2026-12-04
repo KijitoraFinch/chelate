@@ -5,15 +5,16 @@
 //! never interrupts anything; all its handler does is note which one it was
 //! and let `wait` carry on.
 //!
-//! Device lines arrive through the I/O APIC, and the deadline is the local
-//! APIC's timer. Neither is touched until something first has to sleep,
-//! because setting them up costs VM exits.
+//! Device lines arrive through the I/O APIC, devices that signal with
+//! messages (PCI's MSI-X) write to the local APIC themselves, and the deadline
+//! is the local APIC's timer. None of it is touched until something first
+//! needs it, because setting it up costs VM exits and time.
 
 use super::port::outb;
 use crate::arch::{Fired, mmio, monotonic_nanos};
 use crate::platform::{Interrupt, InterruptController};
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
 /// The first vector that is an interrupt rather than a CPU exception.
@@ -48,9 +49,23 @@ const LEVEL: u32 = 1 << 15;
 
 struct Controller {
     up: bool,
-    /// How many times a second the timer counts.
+    /// How many times a second the timer counts. Zero until measured.
     timer_hz: u64,
 }
+
+/// Where a device that signals with messages is to send them, and what to
+/// send.
+pub struct Message {
+    /// What `wait` reports the message as.
+    pub line: u32,
+    pub address: u64,
+    pub data: u32,
+}
+
+/// Lines for messages are handed out from the top down: the lines that are
+/// wires count from the bottom up, and a VM has devices of one kind or the
+/// other.
+static NEXT_MESSAGE_LINE: AtomicU32 = AtomicU32::new(DEVICE_LINES);
 
 static PRESENT: AtomicBool = AtomicBool::new(false);
 static CONTROLLER: Mutex<Controller> = Mutex::new(Controller {
@@ -104,6 +119,26 @@ pub fn enable(line: Interrupt) -> bool {
     true
 }
 
+/// Sets a line aside for one device's messages, which end `wait` from now
+/// on. `None` if that cannot be arranged.
+pub fn message() -> Option<Message> {
+    if !PRESENT.load(Ordering::Relaxed) {
+        return None;
+    }
+    let line = NEXT_MESSAGE_LINE.load(Ordering::Relaxed).checked_sub(1)?;
+    NEXT_MESSAGE_LINE.store(line, Ordering::Relaxed);
+    // A local APIC that has not been brought up drops what is sent to it.
+    CONTROLLER.lock().bring_up();
+    let this_cpu = u64::from(local(LOCAL_ID) >> 24);
+    Some(Message {
+        line,
+        // The address every local APIC listens at, with the CPU in it; the
+        // data is the vector, delivered as an ordinary interrupt.
+        address: LOCAL_APIC as u64 | this_cpu << 12,
+        data: DEVICE_VECTOR + line,
+    })
+}
+
 impl Controller {
     fn bring_up(&mut self) {
         if self.up {
@@ -120,7 +155,15 @@ impl Controller {
         set_local(LINT0, MASKED);
         set_local(TASK_PRIORITY, 0);
         set_local(SPURIOUS, 1 << 8 | SPURIOUS_VECTOR);
+    }
 
+    /// How many times a second the timer counts. The first call sets the
+    /// timer up, which takes a millisecond: a VM that never sleeps with a
+    /// deadline never spends it.
+    fn timer_hz(&mut self) -> u64 {
+        if self.timer_hz != 0 {
+            return self.timer_hz;
+        }
         // The timer counts at a rate nothing reports. Measure it against
         // the clock for a millisecond.
         set_local(TIMER_DIVIDE, 0b1011);
@@ -134,6 +177,7 @@ impl Controller {
         set_local(TIMER_COUNT, 0);
         self.timer_hz = (counted * 1000).max(1);
         set_local(TIMER, TIMER_VECTOR);
+        self.timer_hz
     }
 }
 
@@ -152,7 +196,10 @@ pub fn wait(deadline: Option<u64>) -> Fired {
     let timer_hz = {
         let mut controller = CONTROLLER.lock();
         controller.bring_up();
-        controller.timer_hz
+        match deadline {
+            Some(_) => controller.timer_hz(),
+            None => 0,
+        }
     };
     if let Some(deadline) = deadline {
         let Some(nanos) = deadline

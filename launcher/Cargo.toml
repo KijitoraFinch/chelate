@@ -1,0 +1,16 @@
+# The launcher: starts a VM that runs one WebAssembly program on the chelate
+# kernel, and stands in for that program on the host. See ../PLAN.md.
+[package]
+name = "chelate"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# For passing signals on to the VMM, which std has no way to do.
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+strip = true
+panic = "abort"

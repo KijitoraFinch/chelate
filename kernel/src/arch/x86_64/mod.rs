@@ -1,6 +1,8 @@
+mod acpi;
 mod exception;
 pub mod interrupts;
 pub mod paging;
+pub mod pci;
 pub mod port;
 mod pvclock;
 mod pvh;

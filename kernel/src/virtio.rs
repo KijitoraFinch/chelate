@@ -168,10 +168,10 @@ impl<D: Driver> Lazy<D> {
             let Lazy::Found(transport) = core::mem::replace(self, Lazy::Broken) else {
                 unreachable!()
             };
-            let base = transport.base();
+            let location = transport.location();
             match D::start(transport) {
                 Ok(driver) => *self = Lazy::Running(driver),
-                Err(error) => println!("{} at {base:#x} cannot be used: {error:?}", D::NAME),
+                Err(error) => println!("{} at {location} cannot be used: {error:?}", D::NAME),
             }
         }
         match self {
@@ -316,13 +316,13 @@ const CONSOLE_DEVICE: u32 = 3;
 const ENTROPY_DEVICE: u32 = 4;
 const SOCKET_DEVICE: u32 = 19;
 
-/// Finds the devices behind the platform's virtio-mmio transports. None of
-/// them is set up yet.
+/// Finds the virtio devices the platform has. None of them is set up yet.
 ///
 /// A device has no name, so what tells two of a kind apart is where they sit:
-/// devices of one type are numbered by ascending transport address, whatever
-/// order the platform description listed them in. Whoever launches the VM
-/// arranges the devices to match (see `tools/run-qemu.sh`).
+/// devices of one type are numbered by ascending transport address (or place
+/// on the PCI bus), whatever order the platform description listed them in.
+/// Whoever launches the VM arranges the devices to match (see
+/// `tools/run-qemu.sh`).
 ///
 /// A number also says what a device is for. Among the consoles the first is
 /// read from and the others are written to (see `host` for what travels on
@@ -331,46 +331,53 @@ pub fn init(platform: &Platform) {
     let mut slots: ArrayVec<_, 64> = platform.virtio_mmio.iter().copied().collect();
     slots.sort_unstable_by_key(|slot| slot.base);
 
-    let mut devices = DEVICES.lock();
+    let mut found = Vec::new();
     for slot in &slots {
         if slot.size < transport::REGISTERS {
             continue;
         }
         // SAFETY: the platform description says a virtio-mmio transport
         // lives here, and nothing else uses it.
-        let probed = unsafe { Transport::probe(slot.base, slot.interrupt) };
-        let Some((mut transport, device)) = probed else {
-            continue;
-        };
+        found.extend(unsafe { Transport::probe(slot.base, slot.interrupt) });
+    }
+    #[cfg(target_arch = "x86_64")]
+    if platform.pci {
+        log!("  PCI bus, configured {}", crate::arch::pci::way());
+        found.extend(Transport::on_pci());
+    }
+
+    let mut devices = DEVICES.lock();
+    for (mut transport, device) in found {
+        let location = transport.location();
         match device {
             BLOCK_DEVICE => {
-                log!("  virtio-blk {} at {:#x}", devices.blks.len(), slot.base);
+                log!("  virtio-blk {} at {location}", devices.blks.len());
                 transport.count_notifications_in(&BLOCK);
                 devices.blks.push(Lazy::Found(transport));
             }
             CONSOLE_DEVICE => {
                 transport.count_notifications_in(&CONSOLE);
                 if devices.console_in.is_none() {
-                    log!("  virtio-console 0 at {:#x}", slot.base);
+                    log!("  virtio-console 0 at {location}");
                     devices.console_in = Some(Lazy::Found(transport));
                 } else {
                     let number = 1 + devices.consoles_out.len();
-                    log!("  virtio-console {number} at {:#x}", slot.base);
+                    log!("  virtio-console {number} at {location}");
                     devices.consoles_out.push(Lazy::Found(transport));
                 }
             }
             ENTROPY_DEVICE if devices.rng.is_none() => {
-                log!("  virtio-rng at {:#x}", slot.base);
+                log!("  virtio-rng at {location}");
                 transport.count_notifications_in(&ENTROPY);
                 devices.rng = Some(Lazy::Found(transport));
             }
             NETWORK_DEVICE if devices.net.is_none() => {
-                log!("  virtio-net at {:#x}", slot.base);
+                log!("  virtio-net at {location}");
                 transport.count_notifications_in(&NETWORK);
                 devices.net = Some(Lazy::Found(transport));
             }
             SOCKET_DEVICE if devices.vsock.is_none() => {
-                log!("  virtio-vsock at {:#x}", slot.base);
+                log!("  virtio-vsock at {location}");
                 transport.count_notifications_in(&VSOCK);
                 devices.vsock = Some(Lazy::Found(transport));
             }

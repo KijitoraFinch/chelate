@@ -3,9 +3,9 @@
 #
 #   chelate-kernel-aarch64.bin    the kernel as an arm64 Linux `Image`
 #   chelate-kernel-x86_64.elf     the kernel as an ELF file with a PVH note
-#   stdio-relay-<arch>-linux      the host's side of the guest's streams
-#                                 where they travel over vsock (Firecracker),
-#                                 statically linked
+#   chelate-<arch>-linux          the launcher (`chelate run program.wasm`),
+#                                 statically linked. It finds the kernel
+#                                 image for its architecture next to itself
 #   SHA256SUMS
 #
 # Normally run as `just dist`; `just setup` installs what this needs.
@@ -27,10 +27,10 @@ for arch in aarch64 x86_64; do
         x86_64) "$objcopy" --strip-debug "$elf" "$dist/chelate-kernel-x86_64.elf" ;;
     esac
 
-    (cd "$root/tools/stdio-relay" && cargo build -q --release --target "$arch-unknown-linux-musl")
-    cp "$root/tools/stdio-relay/target/$arch-unknown-linux-musl/release/stdio-relay" \
-        "$dist/stdio-relay-$arch-linux"
+    (cd "$root/launcher" && cargo build -q --release --target "$arch-unknown-linux-musl")
+    cp "$root/launcher/target/$arch-unknown-linux-musl/release/chelate" \
+        "$dist/chelate-$arch-linux"
 done
 
-(cd "$dist" && shasum -a 256 chelate-kernel-* stdio-relay-* > SHA256SUMS)
+(cd "$dist" && shasum -a 256 chelate-* > SHA256SUMS)
 ls -l "$dist"

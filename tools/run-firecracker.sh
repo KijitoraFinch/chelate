@@ -21,8 +21,9 @@
 # already running, and KVM gives up on the handler's first access to a
 # device. Run it again.
 #
-# The guest's stdout and stderr travel over vsock to tools/stdio-relay, which
-# runs next to Firecracker. Both appear on this terminal, along with the
+# Firecracker is started by the launcher (launcher/, `chelate run`), which
+# runs next to it and is where the guest's stdout and stderr arrive, over
+# vsock. Both appear on this terminal, along with the
 # kernel's account of what it is doing (QUIET=1 has the kernel keep that to
 # itself). GUEST_STDERR=<file> sends the guest's stderr to a file instead;
 # with STDERR_BYTES=1 the file gets only how many bytes that was, because
@@ -31,6 +32,8 @@
 # empty otherwise. FILES=<directory> gives the guest that directory's contents
 # as its files. CMDLINE is added to the kernel command line, which carries
 # the guest's arguments and environment (see kernel/src/config.rs).
+# TRANSPORT=pci has Firecracker put the VM's devices on a PCI bus (x86-64
+# only).
 #
 # WASI=p2 builds the guest as a component for WASI preview 2 (p1 otherwise).
 #
@@ -132,7 +135,7 @@ fi
 
 wasm=$("$root/tools/build-guest.sh" "$guest")
 (cd "$root/kernel" && cargo build -q --release --target "$arch-unknown-none")
-(cd "$root/tools/stdio-relay" && cargo build -q --release --target "$arch-unknown-linux-musl")
+(cd "$root/launcher" && cargo build -q --release --target "$arch-unknown-linux-musl")
 (cd "$root/tools/loadgen" && cargo build -q --release --target "$arch-unknown-linux-musl")
 
 # What changes between runs: the kernel, the guest's disk, and how to start.
@@ -153,79 +156,58 @@ case "$arch" in
         ;;
 esac
 
-cp "$root/tools/stdio-relay/target/$arch-unknown-linux-musl/release/stdio-relay" \
-    "$out/payload/chelate/stdio-relay"
+cp "$root/launcher/target/$arch-unknown-linux-musl/release/chelate" \
+    "$out/payload/chelate/chelate"
 
 cp "$root/tools/loadgen/target/$arch-unknown-linux-musl/release/loadgen" \
     "$out/payload/chelate/loadgen"
 cp "$root/tools/kvm-exits.awk" "$out/payload/chelate/"
 
-disk=$out/payload/chelate/guest.img
-cp "$wasm" "$disk"
-size=$(wc -c < "$disk")
-truncate -s $(( (size + 511) / 512 * 512 )) "$disk"
+cp "$wasm" "$out/payload/chelate/guest.wasm"
+
+# quote <text>: the text as one word of a shell script.
+quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# How the launcher is started, inside: written out here, where what it is
+# given is known.
+launch="./chelate run --vmm firecracker --kernel /chelate/kernel --serial stdout"
+launch="$launch --memory ${MEMORY:-256}"
+[ -n "${QUIET:-}" ] || launch="$launch --verbose"
+[ "${TRANSPORT:-mmio}" != pci ] || launch="$launch --pci"
+[ -z "${CMDLINE:-}" ] || launch="$launch --cmdline $(quote "$CMDLINE")"
 
 # The guest's stdin is read in full before the VM starts: nothing typed here
 # reaches the Linux that hosts Firecracker in one piece.
 [ -z "${STDIN:-}" ] || cat "$STDIN" > "$out/payload/chelate/stdin"
 
-# The guest's files travel as a tar archive on a second disk.
-files_drive=""
+# The guest's files travel as a tar archive on a second disk. It is made
+# here: the Linux inside has no tar that writes the kind the kernel reads.
 if [ -n "${FILES:-}" ]; then
     COPYFILE_DISABLE=1 tar --format=ustar -cf "$out/payload/chelate/files.tar" -C "$FILES" .
-    files_drive=',
-    {
-      "drive_id": "files",
-      "path_on_host": "/chelate/files.tar",
-      "is_root_device": false,
-      "is_read_only": true
-    }'
+    launch="$launch --files /chelate/files.tar"
 fi
 
 # The network is a link between the Linux that hosts Firecracker (172.16.0.1)
 # and the VM (172.16.0.2).
-cmdline=${CMDLINE:-}
-[ -n "${QUIET:-}" ] || cmdline="chelate.verbose $cmdline"
-network=""
 if [ -n "${LISTEN:-}${PEER:-}" ]; then
-    cmdline="$cmdline chelate.net=172.16.0.2/24,172.16.0.1"
+    launch="$launch --net tap:tap0,172.16.0.2/24,172.16.0.1"
     if [ -n "${LISTEN:-}" ]; then
-        cmdline="$cmdline chelate.listen=$LISTEN chelate.env.LISTEN=$LISTEN"
+        launch="$launch --listen $LISTEN --env LISTEN=$LISTEN"
         [ -z "${LOAD:-}" ] || echo "172.16.0.2:$LISTEN $LOAD" > "$out/payload/chelate/load"
     fi
     if [ -n "${PEER:-}" ]; then
-        cmdline="$cmdline chelate.env.PEER=172.16.0.1:$PEER"
+        launch="$launch --env PEER=172.16.0.1:$PEER"
         echo "$PEER" > "$out/payload/chelate/peer"
     fi
-    network=',
-  "network-interfaces": [
-    { "iface_id": "net", "host_dev_name": "tap0", "guest_mac": "06:00:ac:10:00:02" }
-  ]'
     gunzip -c "$cache"/linux/lib/modules/*/kernel/drivers/net/tun.ko.gz \
         > "$out/payload/chelate/tun.ko"
 fi
+printf '#!/bin/sh\nexec %s guest.wasm\n' "$launch" > "$out/payload/chelate/launch"
+chmod +x "$out/payload/chelate/launch"
 
-# Firecracker attaches its serial port only if the command line names one.
 [ -z "${MEASURE:-}" ] || touch "$out/payload/chelate/measure"
-cat > "$out/payload/chelate/vm.json" <<JSON
-{
-  "boot-source": {
-    "kernel_image_path": "/chelate/kernel",
-    "boot_args": "console=ttyS0 $(printf '%s' "$cmdline" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-  },
-  "drives": [
-    {
-      "drive_id": "guest",
-      "path_on_host": "/chelate/guest.img",
-      "is_root_device": false,
-      "is_read_only": true
-    }$files_drive
-  ],
-  "vsock": { "guest_cid": 3, "uds_path": "/tmp/chelate.vsock" },
-  "entropy": {},
-  "machine-config": { "vcpu_count": 1, "mem_size_mib": ${MEMORY:-256} }$network
-}
-JSON
 
 cat > "$out/payload/init" <<'INIT'
 #!/bin/sh
@@ -276,8 +258,7 @@ if [ -e tun.ko ]; then
     network=$!
 fi
 [ -e stdin ] || : > stdin
-./stdio-relay /tmp/chelate.vsock -- \
-    firecracker --no-api --config-file vm.json --level Warning < stdin 2>&3
+./launch < stdin 2>&3
 echo "=== exit status $? ==="
 [ ! -e tun.ko ] || wait $network
 if [ -e measure ]; then

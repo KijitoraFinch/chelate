@@ -11,6 +11,7 @@
 
 use alloc::alloc::{Layout, alloc_zeroed, dealloc};
 use core::arch::asm;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub const PAGE_SIZE: usize = 4096;
 const ENTRIES: usize = 512;
@@ -48,6 +49,43 @@ fn attributes(access: Access) -> u64 {
         Access::ReadWrite => PRESENT | WRITABLE | NO_EXECUTE,
         Access::ReadExecute => PRESENT,
     }
+}
+
+/// Device registers that lie beyond the identity map are given addresses
+/// from here on: above where the identity map can reach, below what `vm`
+/// hands out.
+const DEVICE_WINDOW: usize = 0x00c0_0000_0000;
+/// The boot code's identity map covers everything below this, RAM or not.
+const IDENTITY_FOR_DEVICES: usize = 1 << 32;
+
+static NEXT_DEVICE_ADDRESS: AtomicUsize = AtomicUsize::new(DEVICE_WINDOW);
+
+/// Gives an address at which the `len` bytes of device registers at the
+/// physical address `start` can be reached.
+///
+/// # Safety
+///
+/// The range must be device registers, and nothing else.
+pub unsafe fn map_device(start: usize, len: usize) -> usize {
+    if start + len <= IDENTITY_FOR_DEVICES {
+        return start;
+    }
+    let first = start & !(PAGE_SIZE - 1);
+    let pages = (start + len - first).div_ceil(PAGE_SIZE);
+    let va = NEXT_DEVICE_ADDRESS.fetch_add(pages * PAGE_SIZE, Ordering::Relaxed);
+    for page in 0..pages {
+        // SAFETY: the window is this function's, and no block in it is ever
+        // mapped as one. Nothing was mapped here before, so the CPU has no
+        // translation to forget.
+        unsafe {
+            set(
+                va + page * PAGE_SIZE,
+                first + page * PAGE_SIZE,
+                Access::ReadWrite,
+            )
+        };
+    }
+    va + (start - first)
 }
 
 fn root() -> *mut u64 {

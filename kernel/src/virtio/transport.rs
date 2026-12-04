@@ -1,35 +1,23 @@
-//! The virtio-mmio transport: a device's registers.
+//! A virtio device's registers, and the two ways there are to reach them:
+//! at a memory address of their own (virtio-mmio), or behind a PCI device
+//! (virtio-pci). What a driver does with them is the same either way.
 //!
 //! Only virtio 1.x. Every register access is a VM exit, so nothing here reads
 //! a register it can do without.
 
+mod mmio;
+#[cfg(target_arch = "x86_64")]
+pub mod pci;
+
 use super::Error;
-use crate::arch::{Fired, interrupts, mmio};
+use crate::arch::Fired;
 use crate::platform::Interrupt;
 use arrayvec::ArrayVec;
+use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
-mod register {
-    pub const MAGIC: usize = 0x000;
-    pub const VERSION: usize = 0x004;
-    pub const DEVICE_ID: usize = 0x008;
-    pub const DEVICE_FEATURES: usize = 0x010;
-    pub const DEVICE_FEATURES_SELECT: usize = 0x014;
-    pub const DRIVER_FEATURES: usize = 0x020;
-    pub const DRIVER_FEATURES_SELECT: usize = 0x024;
-    pub const QUEUE_SELECT: usize = 0x030;
-    pub const QUEUE_SIZE_MAX: usize = 0x034;
-    pub const QUEUE_SIZE: usize = 0x038;
-    pub const QUEUE_READY: usize = 0x044;
-    pub const QUEUE_NOTIFY: usize = 0x050;
-    pub const INTERRUPT_ACKNOWLEDGE: usize = 0x064;
-    pub const STATUS: usize = 0x070;
-    pub const QUEUE_DESCRIPTORS: usize = 0x080;
-    pub const QUEUE_DRIVER: usize = 0x090;
-    pub const QUEUE_DEVICE: usize = 0x0a0;
-    pub const CONFIG: usize = 0x100;
-}
+pub use mmio::REGISTERS;
 
 mod status {
     pub const ACKNOWLEDGE: u32 = 1;
@@ -38,33 +26,73 @@ mod status {
     pub const FEATURES_OK: u32 = 8;
 }
 
-/// How much address space the registers take, up to where the device's own
-/// configuration starts.
-pub const REGISTERS: usize = register::CONFIG;
-
-/// "virt", little-endian.
-const MAGIC: u32 = 0x7472_6976;
-
 /// The device speaks virtio 1.x.
 const FEATURE_VERSION_1: u64 = 1 << 32;
 /// Each side tells the other when it next wants to be notified, instead of
 /// being notified every time.
 pub const FEATURE_EVENT_INDEX: u64 = 1 << 29;
 
+/// What reaching a device's registers takes, whichever way it is done.
+trait Registers: Send {
+    /// Finds out where everything is. Called before anything else, and more
+    /// than once.
+    fn open(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn status(&mut self) -> u32;
+    fn set_status(&mut self, status: u32);
+    /// The features the device offers.
+    fn features(&mut self) -> u64;
+    /// Tells the device which of them will be used.
+    fn accept(&mut self, features: u64);
+    /// Selects a queue for `enable_queue`, and gives the most entries the
+    /// device lets it have.
+    fn select_queue(&mut self, index: u16) -> u16;
+    fn enable_queue(&mut self, size: u16, descriptors: usize, driver: usize, device: usize);
+    fn notify(&mut self, queue: u16);
+    /// See [`Transport::listen`].
+    fn listen(&mut self) -> bool;
+    /// Reads 32 bits of the device's own configuration.
+    fn config(&mut self, offset: usize) -> u32;
+    fn location(&self) -> Location;
+}
+
+/// Where a device is, for telling people.
+#[derive(Clone, Copy)]
+pub enum Location {
+    Address(usize),
+    #[cfg(target_arch = "x86_64")]
+    Pci(crate::arch::pci::Function),
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Location::Address(address) => write!(f, "{address:#x}"),
+            #[cfg(target_arch = "x86_64")]
+            Location::Pci(function) => function.fmt(f),
+        }
+    }
+}
+
+enum Kind {
+    Mmio(mmio::Mmio),
+    /// Boxed: it has much more to remember than the other.
+    #[cfg(target_arch = "x86_64")]
+    Pci(alloc::boxed::Box<pci::Pci>),
+}
+
 pub struct Transport {
-    base: usize,
+    kind: Kind,
     /// What the status register holds.
     status: u32,
     /// Counts the notifications sent through this transport.
     notifications: &'static AtomicU64,
-    /// The line the device interrupts on, and whether the interrupt
-    /// controller has been told to pass it on.
-    interrupt: Option<Interrupt>,
-    listening: bool,
 }
 
-/// The lines that have been raised and whose devices have not been answered.
-/// A device that is not answered may not raise its line again.
+/// The lines that have been raised since whoever listens on them last looked.
+/// For a device whose line is a wire that matters: until it is answered, it
+/// may not raise the line again.
 static RAISED: Mutex<ArrayVec<u32, 16>> = Mutex::new(ArrayVec::new_const());
 
 /// Records which lines ended a sleep.
@@ -77,37 +105,62 @@ pub fn note_raised(fired: &Fired) {
     }
 }
 
+/// Whether `line` was raised since this was last asked.
+fn was_raised(line: u32) -> bool {
+    let mut raised = RAISED.lock();
+    match raised.iter().position(|&raised| raised == line) {
+        Some(at) => {
+            raised.swap_remove(at);
+            true
+        }
+        None => false,
+    }
+}
+
 impl Transport {
-    /// Looks for a device behind the transport at `base`, giving its type's
-    /// number along with the transport. Leaves the device untouched.
+    /// Looks for a device behind the virtio-mmio transport at `base`, giving
+    /// its type's number along with the transport. Leaves the device
+    /// untouched.
     ///
     /// # Safety
     ///
     /// The platform must have described a virtio-mmio transport at `base`,
     /// and nothing else may use it.
     pub unsafe fn probe(base: usize, interrupt: Option<Interrupt>) -> Option<(Self, u32)> {
-        let transport = Self {
-            base,
-            status: 0,
-            notifications: &UNCOUNTED,
-            interrupt,
-            listening: false,
-        };
-        // Zero is what a transport with nothing plugged in says, and most are
-        // like that, so this is the first question.
-        let device = transport.read(register::DEVICE_ID);
-        if device == 0 || transport.read(register::MAGIC) != MAGIC {
-            return None;
-        }
-        if transport.read(register::VERSION) != 2 {
-            println!("device {device} at {base:#x} speaks virtio before 1.0: ignored");
-            return None;
-        }
-        Some((transport, device))
+        // SAFETY: the caller's.
+        let (mmio, device) = unsafe { mmio::Mmio::probe(base, interrupt) }?;
+        Some((Self::new(Kind::Mmio(mmio)), device))
     }
 
-    pub fn base(&self) -> usize {
-        self.base
+    /// The virtio devices on the PCI bus, in the order of their places on
+    /// it, each with its type's number. Leaves the devices untouched.
+    #[cfg(target_arch = "x86_64")]
+    pub fn on_pci() -> impl Iterator<Item = (Self, u32)> {
+        pci::Pci::scan().map(|(pci, device)| (Self::new(Kind::Pci(pci.into())), device))
+    }
+
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            status: 0,
+            notifications: &UNCOUNTED,
+        }
+    }
+
+    fn registers(&mut self) -> &mut dyn Registers {
+        match &mut self.kind {
+            Kind::Mmio(mmio) => mmio,
+            #[cfg(target_arch = "x86_64")]
+            Kind::Pci(pci) => &mut **pci,
+        }
+    }
+
+    pub fn location(&self) -> Location {
+        match &self.kind {
+            Kind::Mmio(mmio) => mmio.location(),
+            #[cfg(target_arch = "x86_64")]
+            Kind::Pci(pci) => pci.location(),
+        }
     }
 
     /// Notifications sent from here on are added to `counter`.
@@ -119,28 +172,22 @@ impl Transport {
     /// that it offers, and what the transport itself uses. Returns what was
     /// agreed.
     pub fn negotiate(&mut self, wanted: u64) -> Result<u64, Error> {
+        self.registers().open()?;
         // The steps go one at a time: Firecracker refuses a status that skips
         // one.
         self.set_status(0);
         self.set_status(status::ACKNOWLEDGE);
         self.set_status(self.status | status::DRIVER);
 
-        self.write(register::DEVICE_FEATURES_SELECT, 0);
-        let low = self.read(register::DEVICE_FEATURES);
-        self.write(register::DEVICE_FEATURES_SELECT, 1);
-        let high = self.read(register::DEVICE_FEATURES);
-        let offered = u64::from(high) << 32 | u64::from(low);
+        let offered = self.registers().features();
         if offered & FEATURE_VERSION_1 == 0 {
             return Err(Error::Unsupported("the device does not offer virtio 1.x"));
         }
 
         let agreed = offered & (wanted | FEATURE_VERSION_1 | FEATURE_EVENT_INDEX);
-        self.write(register::DRIVER_FEATURES_SELECT, 0);
-        self.write(register::DRIVER_FEATURES, agreed as u32);
-        self.write(register::DRIVER_FEATURES_SELECT, 1);
-        self.write(register::DRIVER_FEATURES, (agreed >> 32) as u32);
+        self.registers().accept(agreed);
         self.set_status(self.status | status::FEATURES_OK);
-        if self.read(register::STATUS) & status::FEATURES_OK == 0 {
+        if self.registers().status() & status::FEATURES_OK == 0 {
             return Err(Error::Unsupported("the device refused the features"));
         }
         Ok(agreed)
@@ -149,18 +196,14 @@ impl Transport {
     /// Selects queue `index` for `enable_queue`, and gives the most entries
     /// the device lets it have. Zero means there is no such queue.
     pub fn select_queue(&mut self, index: u16) -> u16 {
-        self.write(register::QUEUE_SELECT, u32::from(index));
-        self.read(register::QUEUE_SIZE_MAX).min(1 << 15) as u16
+        self.registers().select_queue(index).min(1 << 15)
     }
 
     /// Tells the device where the selected queue's three parts are, and that
     /// it is ready.
     pub fn enable_queue(&mut self, size: u16, descriptors: usize, driver: usize, device: usize) {
-        self.write(register::QUEUE_SIZE, u32::from(size));
-        self.write_address(register::QUEUE_DESCRIPTORS, descriptors);
-        self.write_address(register::QUEUE_DRIVER, driver);
-        self.write_address(register::QUEUE_DEVICE, device);
-        self.write(register::QUEUE_READY, 1);
+        self.registers()
+            .enable_queue(size, descriptors, driver, device);
     }
 
     /// Tells the device that setup is over. It may use its queues from now.
@@ -171,35 +214,16 @@ impl Transport {
     /// Tells the device that queue `queue` has new buffers. This is the VM
     /// exit that I/O costs.
     pub fn notify(&mut self, queue: u16) {
-        self.write(register::QUEUE_NOTIFY, u32::from(queue));
+        self.registers().notify(queue);
         self.notifications.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Gets ready for the device's interrupt to end a sleep. Returns false
-    /// if it cannot: there is no usable line, and whoever waits for the
-    /// device has to keep looking instead of sleeping.
-    ///
-    /// The first call is what sets up the line, at the cost of a few VM
-    /// exits. A device nobody sleeps on never pays them.
+    /// if it cannot: the device has no way to interrupt that this kernel can
+    /// use, and whoever waits for it has to keep looking instead of
+    /// sleeping.
     pub fn listen(&mut self) -> bool {
-        let Some(line) = self.interrupt else {
-            return false;
-        };
-        if !self.listening {
-            if !interrupts::enable(line) {
-                self.interrupt = None;
-                return false;
-            }
-            self.listening = true;
-        }
-        // If the line was raised earlier, answer the device now, so that it
-        // can raise it again: both of virtio's reasons at once, unread.
-        let mut raised = RAISED.lock();
-        if let Some(at) = raised.iter().position(|&raised| raised == line.number) {
-            raised.swap_remove(at);
-            self.write(register::INTERRUPT_ACKNOWLEDGE, 0b11);
-        }
-        true
+        self.registers().listen()
     }
 
     /// Stops the device, which makes it let go of the memory it was given.
@@ -209,29 +233,13 @@ impl Transport {
     }
 
     /// Reads 32 bits of the device's own configuration, `offset` bytes in.
-    pub fn config(&self, offset: usize) -> u32 {
-        self.read(register::CONFIG + offset)
+    pub fn config(&mut self, offset: usize) -> u32 {
+        self.registers().config(offset)
     }
 
     fn set_status(&mut self, status: u32) {
-        self.write(register::STATUS, status);
+        self.registers().set_status(status);
         self.status = status;
-    }
-
-    fn write_address(&mut self, register: usize, address: usize) {
-        self.write(register, address as u32);
-        self.write(register + 4, (address as u64 >> 32) as u32);
-    }
-
-    fn read(&self, register: usize) -> u32 {
-        // SAFETY: `probe`'s caller vouched for the registers.
-        unsafe { mmio::read32(self.base + register) }
-    }
-
-    fn write(&mut self, register: usize, value: u32) {
-        // SAFETY: as in `read`. The device only ever touches memory this
-        // driver handed it.
-        unsafe { mmio::write32(self.base + register, value) }
     }
 }
 

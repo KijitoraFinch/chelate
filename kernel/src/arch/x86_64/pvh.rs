@@ -4,7 +4,9 @@
 //! is no devicetree on x86: virtio-mmio transports are announced on the
 //! command line in the form Linux defines,
 //! `virtio_mmio.device=<size>@<base>:<irq>`, which QEMU's `microvm` machine
-//! and Firecracker both produce. The serial port is at its fixed PC address.
+//! and Firecracker both produce. A VM that announces none may have its
+//! devices on a PCI bus instead, which is looked for then. The serial port is
+//! at its fixed PC address.
 
 use crate::platform::{
     Console, Interrupt, InterruptController, Platform, Region, VirtioMmio, WallClock,
@@ -77,6 +79,7 @@ pub unsafe fn discover(start_info: *const u8) -> Platform {
         wall_clock: Some(WallClock::Cmos),
         command_line: "",
         virtio_mmio: ArrayVec::new(),
+        pci: false,
         unusable_ram: 0,
     };
     platform.reserved.push(image);
@@ -126,6 +129,20 @@ pub unsafe fn discover(start_info: *const u8) -> Platform {
                 let _ = platform.virtio_mmio.try_push(device);
             }
         }
+    }
+    // Only a VM whose devices are not already accounted for is asked about
+    // a PCI bus: asking can cost VM exits, and looking along the bus does.
+    if platform.virtio_mmio.is_empty() {
+        // The firmware's tables are in memory the map calls something other
+        // than RAM, so nothing has been written over them.
+        // SAFETY: the pointer is the boot loader's, and what the tables say
+        // is taken on trust, as the rest of what it passes is.
+        unsafe {
+            if let Some(found) = super::acpi::pci_in_memory(info.rsdp) {
+                super::pci::init(found.base, found.first_bus);
+            }
+        }
+        platform.pci = super::pci::present();
     }
 
     platform
