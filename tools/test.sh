@@ -28,10 +28,16 @@ port=${PORT:-18080}
 # A device's first request can go without a notification where QEMU has the
 # device on a PCI bus: QEMU then looks at each queue once by itself as the
 # device comes up, and when that look comes late it finds the request there.
+# How late it comes depends on the machine, and three of the four console
+# writes are a device's first, so there any number of them may go without.
 once=1
-[ "$vmm:${TRANSPORT:-mmio}" != qemu:pci ] || once="[01]"
+consoles="[34]"
+if [ "$vmm:${TRANSPORT:-mmio}" = qemu:pci ]; then
+    once="[01]"
+    consoles="[0-4]"
+fi
 case "$vmm" in
-    qemu) hello_notifications="$once block, [34] console, 0 vsock, 0 entropy" ;;
+    qemu) hello_notifications="$once block, $consoles console, 0 vsock, 0 entropy" ;;
     firecracker) hello_notifications="1 block, 0 console, [456] vsock, 0 entropy" ;;
 esac
 
