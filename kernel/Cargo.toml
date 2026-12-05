@@ -1,5 +1,5 @@
-# The guest kernel: boots on a MicroVM with no OS underneath, and will host
-# the wasmtime fork and the WASI implementation. See ../PLAN.md.
+# The guest kernel: boots on a MicroVM with no OS underneath, and hosts the
+# wasmtime fork and the WASI implementation.
 [package]
 name = "chelate-kernel"
 version = "0.0.0"

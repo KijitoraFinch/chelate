@@ -4,3 +4,5 @@ target/
 /dist/
 # What tools/run-firecracker.sh downloads.
 /.cache/
+# Notes kept while building this, not part of what is published.
+/PLAN.md

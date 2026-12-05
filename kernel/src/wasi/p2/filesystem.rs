@@ -173,8 +173,8 @@ impl types::HostDescriptor for Call<'_> {
 
     fn get_flags(&mut self, file: Resource<Descriptor>) -> Outcome<DescriptorFlags> {
         self.file(&file)?;
-        // Rights are not what confines a guest here (see PLAN.md: the
-        // attached devices are), so every descriptor may do everything.
+        // Rights are not what confines a guest here (the devices attached
+        // to the VM are), so every descriptor may do everything.
         Ok(Ok(DescriptorFlags::READ
             | DescriptorFlags::WRITE
             | DescriptorFlags::MUTATE_DIRECTORY))

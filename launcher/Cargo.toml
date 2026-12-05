@@ -1,5 +1,5 @@
 # The launcher: starts a VM that runs one WebAssembly program on the chelate
-# kernel, and stands in for that program on the host. See ../PLAN.md.
+# kernel, and stands in for that program on the host.
 [package]
 name = "chelate"
 version = "0.0.0"

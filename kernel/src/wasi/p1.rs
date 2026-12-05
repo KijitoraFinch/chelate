@@ -308,8 +308,8 @@ const FILETYPE_REGULAR_FILE: u8 = 4;
 const FILETYPE_SOCKET_STREAM: u8 = 6;
 const RIGHTS_FD_READ: u64 = 1 << 1;
 const RIGHTS_FD_WRITE: u64 = 1 << 6;
-/// Rights are not what confines a guest here (see PLAN.md: the attached
-/// devices are), so files and directories claim all of them.
+/// Rights are not what confines a guest here (the devices attached to the VM
+/// are), so files and directories claim all of them.
 const RIGHTS_ALL: u64 = (1 << 30) - 1;
 
 const OFLAGS_CREAT: i32 = 1 << 0;
