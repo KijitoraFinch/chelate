@@ -35,10 +35,16 @@ case "$vmm" in
     firecracker) hello_notifications="1 block, 0 console, [456] vsock, 0 entropy" ;;
 esac
 
+# Building is not what a run is given its minute for, and from nothing the
+# kernel takes longer than that: it is built here, and each guest before its
+# run.
+(cd "$root/kernel" && cargo build -q --release --target "${ARCH:-aarch64}-unknown-none")
+
 # run <guest>: boots the guest, leaving the boot log in $log and the exit
 # status in $status. Gives up after a minute, or after $PATIENCE seconds.
 run() {
     status=0
+    "$root/tools/build-guest.sh" "$1" > /dev/null
     log=$("$root/tools/timeout.pl" "${PATIENCE:-60}" "$root/tools/run-$vmm.sh" "$1" 2>&1) || status=$?
 }
 
